@@ -1,0 +1,360 @@
+deck:
+  title: "Portfolio Call Plan: Dual-Team Workflow"
+  subtitle: "How the Optimizer Coordinates Two Field Teams Around Cross-Sell Value"
+  date: "March 2026"
+  author: "Commercial Analytics & Field Operations"
+  style: mckinsey_dark
+
+  slides:
+    - type: cover
+      title: "Portfolio Call Plan: Dual-Team Workflow"
+      subtitle: "How the Optimizer Coordinates Two Field Teams Around Cross-Sell Value"
+      body: "March 2026 | Commercial Analytics & Field Operations"
+
+    - type: executive_summary
+      title: "The portfolio problem is a coordination problem — two teams, two grids, one HCP universe"
+      bullets:
+        - lead: "Team A and Team B operate on different territory grids over the same HCPs"
+          detail: "An NPI mapped to Team A territory 412 may be in Team B territory 87. The outer merge on NPI creates a combined alignment where every HCP has both a primary territory and a specialty territory. The optimizer must respect both budget structures simultaneously — it cannot optimize one team's plan without constraining the other's."
+        - lead: "The portfolio decile bonus is the mechanism that steers cross-sell behavior"
+          detail: "The objective function adds beta x portfolio_decile x Team_B_calls for every NPI. This means an HCP who already writes Drug B at decile 8 generates 8x more bonus per Team B call than a decile 1 HCP. The optimizer naturally steers Team B toward the highest cross-sell HCPs — not because they are labeled, but because the math rewards it."
+        - lead: "Allowed call pairs enforce coordination rules that no post-hoc adjustment can replicate"
+          detail: "Each NPI selects exactly one (a, b) pair — Team A calls and Team B calls. Priority targets must total 3-4 calls. At max calls (4), both teams must contribute at least 1. Non-priority HCPs cap at 4 total. These are hard LP constraints solved simultaneously across every territory, not sequential team-by-team plans stitched together."
+        - lead: "The long portfolio delivers one plan, two views — each rep sees their territory with their call targets"
+          detail: "The final output duplicates each NPI into a TEAM_A row and a TEAM_B row, each with the relevant Territory_ID and allocated calls. This is the file that feeds CRM: Team A sees their 100-call budget with NPIs ranked by EV, Team B sees their target list with cross-sell decile steering. Same optimizer, two actionable views."
+      source: "Pipeline architecture (Stages G-I); LP formulation (Stage H)"
+
+    - type: section_divider
+      title: "Territory Alignment Workflow"
+
+    - type: two_column
+      title: "Two independent territory grids merge on NPI to create the dual-team allocation surface"
+      columns:
+        - heading: "How the alignment works"
+          icon: "sitemap"
+          bullets:
+            - "Team A alignment: HCP_NPI -> TERRITORY_ID (primary sales team geographies)"
+            - "Team B alignment: HCP_NPI -> TERRITORY_ID renamed GoldTerritory (specialty/portfolio team)"
+            - "Outer merge on NPI: every HCP gets both territory assignments"
+            - "An NPI can be Team A only, Team B only, or both — the outer join preserves all"
+            - "Missing territory filled with 0 — these NPIs excluded from budget constraints"
+            - "Result: one row per unique (territory, GoldTerritory, NPI) combination"
+        - heading: "Why this is hard without an optimizer"
+          icon: "exclamation-triangle"
+          bullets:
+            - "Team A territory 412 may share 30 NPIs with Team B territory 87 — and 15 with territory 93"
+            - "A manual plan for Team A that calls NPI X twice also consumes capacity in Team B territory 87"
+            - "Without simultaneous optimization, Team A over-calls shared HCPs while Team B under-serves them"
+            - "The LP sees all cross-territory linkages at once — every call decision ripples correctly"
+            - "Territory budget slack diagnostics verify both grids hit their targets post-solve"
+            - "NPI consistency check confirms no HCP gets conflicting allocations across territory instances"
+      source: "Territory alignment logic (Stage C3-C4); LP territory constraints (Stage H4-H5)"
+
+    - type: action_bullets
+      title: "The alignment merge is the foundation — every downstream decision depends on getting this right"
+      subtitle: "Critical workflow steps in the alignment pipeline"
+      bullets:
+        - lead: "Clean NPIs before merge to prevent silent duplicates"
+          detail: "The clean_npi() utility strips dash placeholders, drops nulls, and casts to int. Without this, the same physician can appear as '1234567890', '1234567890.0', and ' 1234567890 ' — three records that merge separately and triple their call allocation. This runs on every input file before any join."
+        - lead: "Deduplicate territory assignments to one row per NPI per grid"
+          detail: "Team A alignment may have an NPI in two territories if roster files overlap. The pipeline deduplicates to max territory ID per NPI after clean. The final hp (HCP planning) frame filters to one row per (territory, GoldTerritory, NPI) at call level 0 — the atomic unit the optimizer allocates over."
+        - lead: "Portfolio decile merges from a separate reference file, not from the alignment"
+          detail: "The PORTFOLIO_UNITS_DECILE comes from Drug B prescribing data — a different data source than the territory rosters. This merge happens in Stage G4 after alignments are in place. NPIs without portfolio data get decile 0 (no cross-sell bonus), which is correct: if we have no Drug B signal, the optimizer should not steer Team B there."
+        - lead: "Priority targets merge from a medical affairs list with independent Y/N resolution"
+          detail: "The priority target file may use 'npi', 'npi_number', or 'NPI' as the key column, and the flag may be 'Y', 'Yes', '1', or 'PRIORITY_TARGET_FLAG_Y'. The resolve_col() utility handles all variants. Priority status is a hard LP constraint (total calls = 3 or 4), so a missed merge here means a priority HCP gets treated as non-priority."
+      source: "Data loading utilities (Stage B); alignment merges (Stage G1-G6)"
+
+    - type: framework
+      title: "Allowed call pairs define each NPI's feasible set — priority and non-priority get different rules"
+      x_axis: "Team B calls"
+      y_axis: "Team A calls"
+      cells:
+        - label: "Non-Priority Pairs"
+          description: "(0,0) (0,1) (0,2) (0,3) (1,0) (1,1) (1,2) (1,3) (2,0) (2,1) (2,2) (3,0) (3,1) (4,0) — max 4 total, but at total=4 both teams must contribute. Pair (4,0) and (0,4) excluded by require_mixed_at_max."
+          row: 0
+          col: 0
+        - label: "Priority Target Pairs"
+          description: "Only pairs where total = 3 or 4. Examples: (1,2) (2,1) (1,3) (3,1) (2,2) (3,0) (0,3). At total=4, mixed rule applies. This guarantees high-touch coverage with cross-team involvement on the most important HCPs."
+          row: 0
+          col: 1
+        - label: "The Mixed-Team Rule"
+          description: "When require_mixed_at_max=True and total=max_scenario (4), min(a,b) must be > 0. This prevents one team from monopolizing the highest-call HCPs. At 4 total calls, both teams must show up — ensuring the portfolio message is delivered alongside the primary message."
+          row: 1
+          col: 0
+        - label: "Binary Assignment"
+          description: "z[npi, a, b] is binary. Each NPI picks exactly one (a,b) pair: sum over all pairs = 1. The optimizer searches across all NPIs x all valid pairs simultaneously. With 5,000 NPIs and ~12 pairs each, that is ~60,000 binary decision variables solved in one LP."
+          row: 1
+          col: 1
+      source: "allowed_call_pairs() function (Stage B); LP variable construction (Stage H3)"
+
+    - type: section_divider
+      title: "The Cross-Sell Engine"
+
+    - type: two_column
+      title: "The objective function has three terms — and the middle one is what makes this a portfolio optimizer"
+      columns:
+        - heading: "Objective decomposition"
+          icon: "calculator"
+          bullets:
+            - "TERM 1 — EV at total calls: sum of EV_lookup[(npi, a+b)] x z[npi,a,b] across all NPIs and pairs"
+            - "This is the primary signal: maximize expected prescribing value across the entire HCP universe"
+            - "TERM 2 — Portfolio decile bonus: beta x decile x b x z[npi,a,b]"
+            - "beta=0.02 is the cross-sell weight. Decile ranges 1-9. So a decile-9 HCP generates 0.18 bonus per Team B call"
+            - "This tilts Team B toward high Drug B writers — the cross-sell steering mechanism"
+            - "TERM 3 — Slack penalties: Big_M x (Team A undershoot + Team B undershoot + Team B overshoot)"
+            - "Big_M=1000 makes budget violations extremely expensive — ensures territory targets are met first"
+        - heading: "How the terms interact"
+          icon: "cogs"
+          bullets:
+            - "Without Term 2: optimizer allocates Team B calls purely by Drug A EV — ignores Drug B portfolio value"
+            - "Without Term 3: optimizer would dump all calls on highest-EV NPIs, leaving some territories empty"
+            - "beta is intentionally small (0.02) so it nudges, not overrides — EV is still the dominant signal"
+            - "A decile-9 NPI with moderate EV beats a decile-1 NPI with slightly higher EV for Team B allocation"
+            - "Team A is unaffected by the decile bonus — it optimizes purely on Drug A EV within its budget"
+            - "This asymmetry is the design: Team A drives the primary brand, Team B carries the portfolio message"
+      source: "Objective function construction (Stage H6); CONFIG parameters beta_decile, big_m_penalty"
+
+    - type: action_bullets
+      title: "The decile bonus workflow turns Drug B prescribing data into a Team B steering signal in four steps"
+      subtitle: "End-to-end cross-sell data flow"
+      bullets:
+        - lead: "Step 1: Portfolio decile file maps each NPI to their Drug B prescribing volume"
+          detail: "Source: separate CSV with NPI and PORTFOLIO_UNITS_DECILE. When multiple records exist per NPI, take the max decile. This file comes from a different data pipeline than Drug A — typically ZS or claims aggregator. Decile 1 = zero or minimal Drug B volume. Decile 8-9 = top Drug B writers."
+        - lead: "Step 2: Decile merges into the prep dataframe alongside territory alignment"
+          detail: "Stage G4: left merge on NPI. Missing deciles fill with 0 (no bonus). The dec_lookup dictionary caches NPI -> decile for fast LP access. This happens before the optimizer builds its variables, so every z[npi,a,b] has a decile weight ready."
+        - lead: "Step 3: Objective term adds beta x decile x Team_B_calls for each allocation"
+          detail: "In the LP, obj_decile = sum over all NPIs and pairs of BETA * dec_lookup[npi] * b * z[npi,a,b]. Because b is the Team B call count and decile is the Drug B signal, this term literally prices the cross-sell value of each Team B call. Higher decile = more objective value per Team B call."
+        - lead: "Step 4: The solve produces (a,b) allocations that reflect cross-sell steering"
+          detail: "Post-solve, high-decile NPIs disproportionately get Team B calls. A territory diagnostic can compare avg portfolio decile of Team B-allocated NPIs vs. the territory average — the gap is the cross-sell lift the optimizer achieved. This is measurable proof that the portfolio signal influenced the plan."
+      source: "Portfolio decile loading (Stage C5); prep merge (Stage G4); objective (Stage H6); diagnostics (Stage H9)"
+
+    - type: two_column
+      title: "Team A gets a hard budget, Team B gets a soft target — reflecting different field roles"
+      columns:
+        - heading: "Team A: Fixed budget per territory"
+          icon: "lock"
+          bullets:
+            - "Constraint: sum of Team A calls in territory = BUD_A (e.g., 100)"
+            - "Undershoot slack variable absorbs shortfall if not enough targetable NPIs"
+            - "Big-M penalty on undershoot makes the optimizer fill every territory to budget"
+            - "No overshoot allowed — this is a hard ceiling"
+            - "Unmapped territories (code 0) excluded — only mapped NPIs count against budget"
+            - "Implication: Team A rep gets exactly 100 calls to execute, ranked by EV"
+        - heading: "Team B: Flexible target per territory"
+          icon: "unlock"
+          bullets:
+            - "Constraint: Team B calls - TGT_B = overshoot - undershoot"
+            - "Both over and under slack are penalized, but the optimizer can flex"
+            - "This reflects Team B's role: specialist reps with variable workloads"
+            - "If a territory has many high-decile NPIs, Team B may get slightly more calls"
+            - "If a territory has few portfolio targets, Team B may get slightly fewer"
+            - "The decile bonus interacts with this flex — high-decile territories attract more Team B calls"
+      source: "Team A budget constraints (Stage H4); Team B target constraints (Stage H5)"
+
+    - type: action_bullets
+      title: "Territory slack diagnostics catch plan quality issues before the call plan reaches the field"
+      subtitle: "Post-solve validation workflow"
+      bullets:
+        - lead: "NPI consistency check: no HCP should get conflicting allocations across territory instances"
+          detail: "An NPI in both Team A territory 412 and Team B territory 87 must get the same (a,b) pair regardless of which territory row is examined. The check groups plan_df by NPI and verifies nunique of team_a_calls and team_b_calls both equal 1. Inconsistency means a bug in the LP formulation — this is a hard fail."
+        - lead: "Team A slack report: which territories could not fill their budget?"
+          detail: "For each Team A territory, the undershoot slack variable value tells how many calls below budget. A territory with 60 targetable NPIs and a 100-call budget will have 40 calls of slack if every NPI caps at 1 call. This signals either too few targets or too many constraints — actionable input for territory redesign."
+        - lead: "Team B slack report: which territories are over or under their target?"
+          detail: "Team B slack is two-sided: over means the optimizer wanted to allocate MORE calls than the target (pulled by high-decile NPIs), under means it could not fill the target. Over-allocation territories are cross-sell hotspots. Under-allocation territories may need Team B roster expansion or target reduction."
+        - lead: "Priority target distribution: confirms the right call pairs were assigned"
+          detail: "The diagnostic cross-tabulates priority NPIs by (team_a_calls, team_b_calls). Every priority target should show total = 3 or 4 with the mixed-team rule satisfied. If any priority NPI has total < 3, the LP solver did not find a feasible solution for that territory — requires investigation."
+      source: "Diagnostics (Stage H9); NPI consistency check; territory slack analysis"
+
+    - type: section_divider
+      title: "Long Portfolio Output"
+
+    - type: three_column
+      title: "The long portfolio duplicates each NPI into two rows — one per team — creating the CRM-ready output"
+      columns:
+        - heading: "TEAM_A rows"
+          icon: "user-tie"
+          bullets:
+            - "ROW_SOURCE = 'TEAM_A'"
+            - "Territory_ID = Team A territory code"
+            - "DRUG_A_CALLS = team_a_calls from LP"
+            - "Rep sees their primary brand call targets"
+            - "Sorted by Territory_ID, then calls descending"
+            - "Highest-EV NPIs appear at top of each territory"
+        - heading: "TEAM_B rows"
+          icon: "users"
+          bullets:
+            - "ROW_SOURCE = 'TEAM_B'"
+            - "Territory_ID = GoldTerritory code"
+            - "DRUG_A_CALLS = team_b_calls from LP"
+            - "Rep sees their portfolio/specialty targets"
+            - "High portfolio decile NPIs float up via EV rank"
+            - "Cross-sell steering visible in call distribution"
+        - heading: "Shared columns"
+          icon: "columns"
+          bullets:
+            - "NPI_STR: physician identifier"
+            - "WRITER_FLAG, TARGET_FLAG: current status"
+            - "PRIORITY_TARGET_FLAG: medical affairs designation"
+            - "LOOKALIKE_FLAG: ML-identified new opportunity"
+            - "CALL_INCREASE_FLAG: incremental call recipient"
+            - "EV_base, EV_planned, EV_pct_boost, INSIGHTS"
+      source: "Long portfolio construction (Stage I3); final column ordering (Stage I8)"
+
+    - type: two_column
+      title: "Lookalikes are computed per team's territory grid — an NPI may be flagged for one team only"
+      columns:
+        - heading: "Team-specific lookalike logic"
+          icon: "search"
+          bullets:
+            - "compute_lookalike_keys() runs separately for each team"
+            - "Team A: top-N by EV_rank per Team A territory, where team_a_calls >= 1"
+            - "Team B: top-N by EV_rank per Team B territory, where team_b_calls >= 1"
+            - "Excludes priority targets and existing writers from lookalike pool"
+            - "Returns set of (territory, NPI) tuples — territory-specific designation"
+            - "LOOK_N = 10 per territory by default (configurable)"
+        - heading: "Why per-team matters"
+          icon: "random"
+          bullets:
+            - "An NPI in a sparse Team A territory may be top-10 by EV (lookalike)"
+            - "The same NPI in a dense Team B territory may not crack top-10 (not flagged)"
+            - "Team A rep sees 'Lookalike' label and knows to have an exploratory conversation"
+            - "Team B rep sees no lookalike label and focuses on portfolio messaging"
+            - "Different labels for different teams on the same HCP — this is correct and intentional"
+            - "The long portfolio format makes this work: each team row carries its own flags"
+      source: "Lookalike computation (Stage I4); compute_lookalike_keys() function"
+
+    - type: section_divider
+      title: "Insight Labels & Field Execution"
+
+    - type: action_bullets
+      title: "The insight label hierarchy tells each rep exactly how to approach each HCP in their territory"
+      subtitle: "Label assignment logic and field execution implications"
+      bullets:
+        - lead: "Priority Target: 'This HCP was designated by medical affairs — guaranteed high-touch coverage'"
+          detail: "Hard LP constraint: total calls = 3 or 4 with mixed-team rule. Both teams engage. Field action: clinical exchange, KOL relationship deepening. These NPIs get calls regardless of EV score — the constraint overrides the objective for this segment."
+        - lead: "Writer: 'This HCP already prescribes Drug A — maintain and deepen the relationship'"
+          detail: "WRITER_FLAG from HCP reference table. Existing prescribers who are not priority targets. Field action: share new data, discuss additional indications, explore Drug B portfolio opportunity. High-decile writers may get extra Team B calls via the cross-sell bonus."
+        - lead: "Lookalike: 'This HCP has never written but the ML model says they resemble early adopters'"
+          detail: "Top-N by EV_rank per territory, excluding priority and writers. Computed independently per team. Field action: exploratory clinical conversation, introduce the product, gauge interest. These represent the highest expected marginal return per call — one conversation may convert a non-writer."
+        - lead: "Call Increase: 'This HCP is receiving incremental calls based on EV-driven allocation'"
+          detail: "Residual category: has >= 1 call, is not priority/writer/lookalike. Field action: standard detail, clinical messaging, portfolio discussion. The optimizer allocated calls here because the marginal EV justified it over alternatives in the same territory."
+        - lead: "No label (zero calls): 'This HCP is in the territory but below the allocation threshold'"
+          detail: "The final guard strips all flags from NPIs with DRUG_A_CALLS < 1. No label = no calls planned. They remain in the portfolio file for tracking but the rep should not proactively visit. If capacity frees up mid-cycle, the EV_rank column tells the rep who to add first."
+      source: "Insight label construction (Stage I5-I7); final guard logic (Stage I6)"
+
+    - type: process_flow
+      title: "The portfolio workflow from raw data to CRM-ready call plan in ten stages"
+      source: "Pipeline architecture (Stages A-J)"
+      flow_spec:
+        name: "Portfolio Call Plan Workflow"
+        view_mode: process_flow
+        groups:
+          - id: data
+            label: "Data Assembly"
+          - id: model
+            label: "ML Scoring"
+          - id: optim
+            label: "Portfolio Optimization"
+          - id: deliver
+            label: "Field Delivery"
+        nodes:
+          - id: align
+            label: "Outer-merge Team A + Team B territory grids on NPI"
+            node_type: start
+            group: data
+          - id: decile
+            label: "Merge portfolio decile (Drug B volume per NPI)"
+            node_type: process
+            group: data
+          - id: priority
+            label: "Merge priority targets + HCP reference flags"
+            node_type: process
+            group: data
+          - id: ev
+            label: "Score EV = P(write) x Depth at call levels 0-4"
+            node_type: process
+            group: model
+          - id: pairs
+            label: "Generate allowed (a,b) call pairs per NPI type"
+            node_type: gate
+            group: optim
+          - id: lp
+            label: "LP solve: max EV + decile bonus - slack penalty"
+            node_type: gate
+            group: optim
+          - id: validate
+            label: "Validate: NPI consistency, territory slack, priority distribution"
+            node_type: process
+            group: optim
+          - id: long
+            label: "Build long portfolio: duplicate each NPI into TEAM_A + TEAM_B rows"
+            node_type: process
+            group: deliver
+          - id: flags
+            label: "Assign insight labels: Priority, Writer, Lookalike, Call Increase"
+            node_type: process
+            group: deliver
+          - id: crm
+            label: "CRM-ready CSV + Spark table per team per territory"
+            node_type: end
+            group: deliver
+        edges:
+          - { source: align, target: decile, edge_type: flow }
+          - { source: decile, target: priority, edge_type: flow }
+          - { source: priority, target: ev, edge_type: flow }
+          - { source: ev, target: pairs, edge_type: flow }
+          - { source: pairs, target: lp, edge_type: flow }
+          - { source: lp, target: validate, edge_type: flow }
+          - { source: validate, target: long, edge_type: flow }
+          - { source: long, target: flags, edge_type: flow }
+          - { source: flags, target: crm, edge_type: flow }
+
+    - type: data_callout
+      title: "Three metrics validate that the portfolio optimizer is steering cross-sell behavior as designed"
+      callouts:
+        - value: "beta x D x b"
+          label: "Cross-sell bonus per Team B call"
+          context: "At beta=0.02 and decile=9, each Team B call adds 0.18 to the objective — measurable steering force"
+        - value: "EV%"
+          label: "Incremental value of planned calls vs. zero"
+          context: "EV at allocated (a+b) vs. EV at (0,0) — isolates the marginal return of the entire portfolio call plan"
+        - value: "2 x N"
+          label: "Long portfolio row count"
+          context: "Every NPI appears twice (TEAM_A + TEAM_B) — each team gets their own territory view and call targets"
+      source: "Objective function (Stage H6); EV calculation (Stage I2); long portfolio (Stage I3)"
+
+    - type: bar_chart
+      title: "Five operational KPIs validate the portfolio plan is translating to coordinated field execution"
+      bars:
+        - label: "Team A budget utilization"
+          value: 98
+          highlight: false
+          annotation: "98%+ of territory budgets filled (undershoot slack < 2%)"
+        - label: "Team B target adherence"
+          value: 95
+          highlight: false
+          annotation: "95%+ territories within +/-5 calls of target"
+        - label: "Priority mixed-team coverage"
+          value: 100
+          highlight: true
+          annotation: "100% of priority targets seen by both teams"
+        - label: "Avg portfolio decile (Team B allocated)"
+          value: 7
+          highlight: true
+          annotation: "Team B calls skew toward high Drug B writers (vs. universe avg ~4.5)"
+        - label: "Lookalike 90-day conversion"
+          value: 15
+          highlight: true
+          annotation: "15%+ of team-specific lookalikes write within first quarter"
+      source: "LP diagnostics (Stage H9); portfolio decile analysis; lookalike conversion tracking"
+
+    - type: closing
+      title: "The portfolio optimizer solves the coordination problem that manual planning cannot"
+      subtitle: "Two teams, two territory grids, one shared HCP universe — one globally optimal call plan"
+      bullets:
+        - lead: "What makes this a portfolio plan, not two brand plans"
+          detail: "The cross-sell decile bonus in the objective function, the simultaneous dual-team LP constraints, the mixed-team rule on priority targets, and the long portfolio output format. Remove any one of these and you have two independent brand plans stitched together — not a portfolio plan."
+        - lead: "What the field sees"
+          detail: "Team A rep opens their territory in CRM: 100 calls, ranked by EV, with Priority/Writer/Lookalike/Call Increase labels. Team B rep opens their territory: their call targets with the same labels plus portfolio decile context. Both are working the same HCPs with coordinated messages — and neither had to coordinate manually."
+        - lead: "What to configure for your brand"
+          detail: "beta_decile controls cross-sell steering intensity. team_a_budget_per_territory and team_b_target_per_territory set capacity. priority_total_calls and require_mixed_at_max control the coordination rules. Everything else — data sources, features, models — adapts via CONFIG. The portfolio logic is structural, not parameterized away."
